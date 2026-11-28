@@ -1,0 +1,27 @@
+# Datos (116 GB, grabaciones y nombres de otros grupos) y salidas locales
+data/
+runs/
+videos*/
+*.log
+*.tmp
+
+# Contiene el ID de la carpeta de Drive del curso
+descargar_todo.py
+
+# Python y entornos
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+
+# Checkpoints: solo se publican los pesos de carrera
+*.pt
+!agent/weights/model.pt
+
+# Configuracion local de editores y asistentes
+.vscode/
+.claude/
+
+INSTRUCCIONES_2.md

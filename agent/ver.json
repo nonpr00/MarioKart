@@ -1,0 +1,13 @@
+{
+  "track": "scotland",
+  "kart": "tux",
+  "bot_kart": "random",
+  "laps": 1,
+  "num_karts": 8,
+  "difficulty": 2,
+  "seed": 1,
+  "player_slot": 0,
+  "width": 640,
+  "height": 360,
+  "max_seconds": 180
+}
