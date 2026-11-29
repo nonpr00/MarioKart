@@ -1,7 +1,7 @@
 """Ver al agente conducir en una ventana.
 
-    python ver.py                       # scotland, 1 vuelta
-    python ver.py lighthouse --laps 3
+    python ver.py                       # scotland, 3 vueltas
+    python ver.py lighthouse --laps 1
     python ver.py abyss --video         # ademas guarda el video
 """
 import argparse
@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent
 def main():
     parser = argparse.ArgumentParser(description='Ver al agente conducir contra bots.')
     parser.add_argument('track', nargs='?', default='scotland', help='pista (por defecto: scotland)')
-    parser.add_argument('--laps', type=int, default=1)
+    parser.add_argument('--laps', type=int, default=3)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--video', action='store_true', help='guardar view_0.mp4')
     parser.add_argument('--sin-ventana', action='store_true', help='solo resultados, sin ventana')

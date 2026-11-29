@@ -8,14 +8,17 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common
-from model import Driver
+from model import Driver, PowerupNet
 from stk_agent import Action
 
 DEFAULTS = {
     'device': 'cuda',
     'steer_gain': 1.15,
-    'thresholds': {'acceleration': 0.4, 'brake': 0.6, 'nitro': 0.5, 'drift': 0.5, 'fire': 0.5},
-    'fire_cooldown': 30,      # llamadas (30 Hz) entre disparos
+    'thresholds': {'acceleration': 0.4, 'brake': 0.6, 'nitro': 0.35, 'drift': 0.5},
+    'icon_calls': 4,          # llamadas (30 Hz) con el mismo icono para creerlo
+    'target_threshold': 0.5,  # rival a tiro
+    'target_wait': 150,       # si no aparece rival en 5 s, lanzar igual
+    'fire_cooldown': 24,      # entre dos lanzamientos
     'stuck_calls': 60,        # imagen casi quieta durante 2 s
     'stuck_threshold': 2.5,
     'grace_calls': 300,       # no actuar contra atascos en los primeros 10 s
@@ -37,7 +40,12 @@ class Agent:
         state = torch.load(path, map_location='cpu', weights_only=True)
         self.window = state['window']
         self.model = Driver().to(self.device).eval()
-        self.model.load_state_dict(state['model'])
+        missing, unexpected = self.model.load_state_dict(state['model'], strict=False)
+        if unexpected or any(not k.startswith('target') for k in missing):
+            raise ValueError(f'Pesos incompatibles: {missing} {unexpected}')
+        self.has_target = not missing
+        self.icons = PowerupNet().to(self.device).eval()
+        self.icons.load_state_dict(torch.load(Path(__file__).resolve().parent / 'weights' / 'items.pt', map_location='cpu', weights_only=True))
         self.reset()
         with torch.inference_mode():   # calentamiento
             self._forward(np.zeros((360, 640, 3), np.uint8))
@@ -52,9 +60,12 @@ class Agent:
         self.wrong = 0
         self.rescue_wait = 0
         self.fire_wait = 0
+        self.item, self.item_seen, self.held = 0, 0, 0
+        self.fired = {}
 
     def _forward(self, rgb):
-        image = torch.from_numpy(common.resize(rgb).copy()).to(self.device)
+        self.small = common.resize(rgb)
+        image = torch.from_numpy(self.small.copy()).to(self.device)
         image = image.permute(2, 0, 1)[None].float() / 255
         with torch.autocast('cuda', enabled=self.device == 'cuda'):
             feature = self.model.encode(image)[0].float()
@@ -74,6 +85,37 @@ class Agent:
         self.previous = view
         return self.calls > self.config['grace_calls'] and self.still > self.config['stuck_calls']
 
+    def _fire(self, steer, out):
+        """El arma se lee del HUD; las reglas eligen el momento."""
+        icon = self.small[common.ICON].copy()
+        x = torch.from_numpy(icon).to(self.device).permute(2, 0, 1)[None].float() / 255
+        item = int(self.icons(x).argmax(1))
+        if item != self.item:
+            self.item, self.item_seen, self.held = item, 0, 0
+        self.item_seen += 1
+        self.fire_wait = max(0, self.fire_wait - 1)
+        if item == 0 or self.item_seen < self.config['icon_calls']:
+            return False
+        self.held += 1
+        if self.fire_wait:
+            return False
+        name = common.POWERUPS[item]
+        if name == 'zipper':                       # turbo: ya, salvo en plena curva
+            ready = abs(steer) < 0.5 or self.held > 30
+        elif name in ('cake', 'plunger', 'bowling'):
+            if self.has_target:
+                aimed = float(torch.sigmoid(out['target'][0])) > self.config['target_threshold']
+            else:
+                aimed = self.held > 45
+            straight = name != 'bowling' or abs(steer) < 0.3   # la bola va en linea recta
+            ready = (aimed and straight) or self.held > self.config['target_wait']
+        else:                                      # chicle, cambio, matamoscas, etc.
+            ready = self.held > 15
+        if ready:
+            self.fire_wait, self.held = self.config['fire_cooldown'], 0
+            self.fired[name] = self.fired.get(name, 0) + 1
+        return ready
+
     @torch.inference_mode()
     def act(self, rgb) -> Action:
         self.calls += 1
@@ -83,8 +125,7 @@ class Agent:
         probability = dict(zip(common.BINARY, torch.sigmoid(out['binary'][0].float()).tolist()))
         on = {k: probability[k] > v for k, v in self.config['thresholds'].items()}
 
-        fire = on['fire'] and self.fire_wait == 0
-        self.fire_wait = self.config['fire_cooldown'] if fire else max(0, self.fire_wait - 1)
+        fire = self._fire(steer, out)
 
         rescue = False
         self.rescue_wait = max(0, self.rescue_wait - 1)

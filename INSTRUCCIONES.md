@@ -48,12 +48,12 @@ conda activate stk
 python ver.py scotland
 ```
 
-Se abre una ventana con la carrera contra 7 bots. **ESC** la cierra. Al terminar se imprime el puesto y el tiempo.
+Se abre una ventana con una carrera de 3 vueltas contra 7 bots. **ESC** la cierra. Al terminar se imprime el puesto y el tiempo.
 
 | Quiero | Comando |
 |---|---|
 | Otra pista | `python ver.py lighthouse` |
-| Carrera de 3 vueltas | `python ver.py scotland --laps 3` |
+| Carrera corta de 1 vuelta | `python ver.py scotland --laps 1` |
 | Guardar video | `python ver.py scotland --video` |
 | Otra carrera distinta | `python ver.py scotland --seed 7` |
 | Solo el resultado, sin ventana | `python ver.py scotland --sin-ventana` |

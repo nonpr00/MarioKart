@@ -21,11 +21,14 @@ from model import Driver, HORIZON, STEER_BINS
 
 
 class Clips(Dataset):
-    def __init__(self, roots, split, window):
+    def __init__(self, roots, split, window, dodge_roots=(), dodge_share=0.08):
+        """De dodge_roots solo se usan los momentos en que el experto esquivaba."""
         self.window = window
+        only_dodge = []
         self.episodes, index = [], []
-        tracks, steer, boost = [], [], []
-        for root in map(Path, roots):
+        tracks, steer, boost, turbo, dodge = [], [], [], [], []
+        for root in map(Path, [*roots, *dodge_roots]):
+            restricted = str(root) in {str(Path(r)) for r in dodge_roots}
             for entry in json.loads((root / 'index.json').read_text(encoding='utf-8')):
                 held_out = zlib.crc32(entry['id'].encode()) % 12 == 0 and not entry.get('dagger')
                 if held_out != (split == 'val'):
@@ -33,12 +36,29 @@ class Clips(Dataset):
                 with np.load(root / f"{entry['id']}.npz") as z:
                     episode = {k: z[k] for k in ('offsets', 'labels', 'aux', 'valid')}
                 episode['bin'] = str(root / f"{entry['id']}.bin")
+                # Sin etiqueta de rival (-1) se ignora en la perdida.
+                episode['target'] = np.full(len(episode['labels']), -1, np.float32)
+                extra = root / f"{entry['id']}.extra.npz"
+                if extra.exists():
+                    with np.load(extra) as z:
+                        episode['target'] = z['target'].astype(np.float32)
+                        if 'dodge' in z.files:
+                            episode['dodge'] = z['dodge']
                 rows = np.flatnonzero(episode['valid'])
+                if restricted:
+                    rows = rows[episode['dodge'][rows]]
+                only_dodge.append(np.full(len(rows), restricted))
                 e = len(self.episodes)
                 self.episodes.append(episode)
                 index.append(np.stack([np.full(len(rows), e), rows], 1))
                 tracks += [entry['track']] * len(rows)
                 steer.append(np.abs(episode['labels'][rows, 0]))
+                # Momentos previos a un aceleron (turbo pad, derrape): se muestrean mas.
+                speed = episode['aux'][:, 0] * 25
+                padded = np.concatenate([speed, np.repeat(speed[-1:], 22)])
+                ahead = np.lib.stride_tricks.sliding_window_view(padded, 23).max(1)
+                turbo.append(((ahead > 25.0) & (speed < 24.0))[rows])
+                dodge.append(episode.get('dodge', np.zeros(len(speed), bool))[rows])
                 boost.append(np.full(len(rows), bool(entry.get('dagger'))))
         self.index = np.concatenate(index)
         _, inverse, counts = np.unique(tracks, return_inverse=True, return_counts=True)
@@ -46,6 +66,11 @@ class Clips(Dataset):
         weights = (1.0 / np.sqrt(counts))[inverse] * (1.0 + np.concatenate(steer))
         weights[np.asarray(tracks) == 'lighthouse'] *= 1.3
         weights[np.concatenate(boost)] *= 3.0        # correcciones DAgger
+        weights[np.concatenate(turbo)] *= 2.0
+        weights[np.concatenate(dodge)] *= 3.0        # esquivar bananas y chicles
+        mask = np.concatenate(only_dodge)
+        if mask.any():                               # fraccion fija de las muestras
+            weights[mask] *= dodge_share / (1 - dodge_share) * weights[~mask].sum() / weights[mask].sum()
         self.weights = weights
         self.files = {}
 
@@ -67,7 +92,7 @@ class Clips(Dataset):
         labels = episode['labels']
         future = labels[np.minimum(np.arange(i, i + HORIZON), len(labels) - 1), 0]
         return (clip, torch.from_numpy(future.copy()), torch.from_numpy(labels[i, 1:].copy()),
-                torch.from_numpy(episode['aux'][i].copy()))
+                torch.from_numpy(episode['aux'][i].copy()), torch.tensor(episode['target'][i]))
 
 
 def augment(clips, steer):
@@ -113,7 +138,8 @@ def run(model, loader, device, optimizer=None, scheduler=None, scaler=None, pos_
     totals, count = {}, 0
     counts = torch.zeros(len(common.BINARY), 3, device=device)   # tp, fp, fn
     started = time.time()
-    for step, (clips, steer, binary, aux) in enumerate(loader):
+    for step, (clips, steer, binary, aux, target) in enumerate(loader):
+        target = target.to(device)
         clips = clips.to(device, non_blocking=True).float() / 255
         steer, binary, aux = steer.to(device), binary.to(device), aux.to(device)
         if training:
@@ -124,7 +150,10 @@ def run(model, loader, device, optimizer=None, scheduler=None, scaler=None, pos_
             loss_steer = (-(soft_bins(steer) * logp).sum(-1) * horizon).sum(1).mean() / horizon.sum()
             loss_binary = F.binary_cross_entropy_with_logits(out['binary'].float(), binary, pos_weight=pos_weight)
             loss_aux = F.smooth_l1_loss(out['aux'].float(), aux)
-            loss = loss_steer + loss_binary + loss_aux
+            known = (target >= 0).float()
+            loss_target = (F.binary_cross_entropy_with_logits(
+                out['target'].float(), target.clamp(0, 1), reduction='none') * known).sum() / known.sum().clamp(min=1)
+            loss = loss_steer + loss_binary + loss_aux + 0.5 * loss_target
         if training:
             optimizer.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
@@ -137,7 +166,7 @@ def run(model, loader, device, optimizer=None, scheduler=None, scaler=None, pos_
         count += n
         mae = (model.expected_steer(out['steer'][:, 0].float().detach()) - steer[:, 0]).abs().mean()
         for key, value in (('loss', loss), ('steer', loss_steer), ('binary', loss_binary),
-                           ('aux', loss_aux), ('steer_mae', mae)):
+                           ('aux', loss_aux), ('target', loss_target), ('steer_mae', mae)):
             totals[key] = totals.get(key, 0) + value.item() * n
         predicted, truth = out['binary'].detach() > 0, binary > 0.5
         counts[:, 0] += (predicted & truth).sum(0)
@@ -155,6 +184,7 @@ def run(model, loader, device, optimizer=None, scheduler=None, scaler=None, pos_
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--data', nargs='+', default=['data/processed'])
+    parser.add_argument('--dodge-data', nargs='+', default=[], help='datos DAgger: solo los momentos de esquivar')
     parser.add_argument('--out', default='runs/bc')
     parser.add_argument('--window', type=int, default=4, help='1 = baseline sin memoria')
     parser.add_argument('--epochs', type=int, default=10)
@@ -171,7 +201,7 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
-    train = Clips(args.data, 'train', args.window)
+    train = Clips(args.data, 'train', args.window, args.dodge_data)
     val = Clips(args.data, 'val', args.window)
     print(f'train {len(train)} muestras / {len(train.episodes)} episodios; val {len(val)}', flush=True)
     sampler = WeightedRandomSampler(torch.from_numpy(train.weights), min(args.samples, len(train)))
@@ -185,7 +215,9 @@ def main():
     resume = args.resume and (out / 'last.pt').exists()
     model = Driver(pretrained=not (args.init or resume)).to(device)
     if args.init:
-        model.load_state_dict(torch.load(args.init, map_location=device, weights_only=True)['model'])
+        weights = torch.load(args.init, map_location=device, weights_only=True)['model']
+        missing, unexpected = model.load_state_dict(weights, strict=False)
+        assert not unexpected and all(k.startswith('target') for k in missing), (missing, unexpected)
 
     labels = np.concatenate([e['labels'][e['valid']] for e in train.episodes])[:, 1:]
     rate = labels.mean(0).clip(1e-4, 1 - 1e-4)

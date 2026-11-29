@@ -9,6 +9,11 @@ LOOKAHEAD = (5.0, 10.0, 20.0, 35.0)   # metros por delante para la tarea auxilia
 # aux: velocidad, desvio lateral, rumbo (sin), on_road, energia, (lateral, frente) por punto
 AUX_DIM = 5 + 2 * len(LOOKAHEAD)
 
+POWERUPS = ('nothing', 'bubblegum', 'cake', 'bowling', 'zipper', 'plunger', 'switch',
+            'swatter', 'rubberball', 'parachute', 'anvil')
+HAZARDS = (1, 4)             # Item.Type: BANANA, BUBBLEGUM (chicle)
+ICON = (slice(0, 28), slice(80, 144))   # zona del icono del arma en el frame reducido
+
 
 def resize(rgb):
     """RGB uint8 [H,W,3] -> uint8 [HEIGHT,WIDTH,3]. Igual en datos y en carrera."""
@@ -75,3 +80,15 @@ def aux_features(line, kart):
                tangent @ right, float(bool(kart['is_on_road'])), kart['energy'] / 20.0)
     aux[5:] = np.clip(ahead / np.array(LOOKAHEAD)[:, None], -2, 2).ravel()
     return aux
+
+
+def target_ahead(state, slot):
+    """Hay un rival delante, a tiro (solo para etiquetar)."""
+    me = next(k for k in state['karts'] if k['id'] == slot)
+    location, forward, right = kart_frame(me)
+    for other in state['karts']:
+        if other['id'] != slot:
+            lateral, front = to_local(np.asarray(other['location']), location, forward, right)
+            if 2.0 < front < 35.0 and abs(lateral) < 2.0 + 0.12 * front:
+                return True
+    return False

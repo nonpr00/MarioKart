@@ -26,12 +26,12 @@ def collect(env, agent, track, seed, beta, out):
     agent.reset()
     expert = Expert(env.track)
     rng = np.random.default_rng(seed)
-    jpegs, labels, aux = [], [], []
+    jpegs, labels, aux, targets, dodges = [], [], [], [], []
     step, use_expert = 0, False
     perturb, push = 0, 0.0
     while True:
         kart = kart_state(info['privileged'], 0)
-        teacher = expert.act(kart)
+        teacher = expert.act(kart, info['privileged']['items'])
         student = agent.act(rgb)
         if step % (env.settings.policy_hz // common.HZ) == 0:
             buffer = io.BytesIO()
@@ -41,6 +41,8 @@ def collect(env, agent, track, seed, beta, out):
             labels.append((teacher.steer, teacher.acceleration, teacher.brake,
                            student.nitro, student.drift, student.fire, teacher.rescue))
             aux.append(common.aux_features(expert.line, kart))
+            targets.append(common.target_ahead(info['privileged'], 0))
+            dodges.append(expert.dodging)
         if step % 30 == 0:               # mezcla en tramos de 1 s
             use_expert = rng.random() < beta
         action = teacher if use_expert else student
@@ -61,6 +63,8 @@ def collect(env, agent, track, seed, beta, out):
     np.savez(out / f'{name}.npz', offsets=np.cumsum([0] + [len(j) for j in jpegs]),
              labels=np.asarray(labels, np.float32), aux=np.stack(aux),
              valid=np.ones(len(jpegs), bool))
+    np.savez(out / f'{name}.extra.npz', target=np.asarray(targets, np.int8),
+             dodge=np.asarray(dodges, bool))
     progress = kart_state(info['privileged'], 0)['overall_distance']
     return {'id': name, 'track': track, 'dagger': True, 'frames': len(jpegs),
             'distance': round(float(progress))}

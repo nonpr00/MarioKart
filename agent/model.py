@@ -11,6 +11,20 @@ MEAN = (0.485, 0.456, 0.406)
 STD = (0.229, 0.224, 0.225)
 
 
+class PowerupNet(nn.Module):
+    """Lee el icono del arma en el HUD. Entrada: uint8/255 [N,3,28,64]."""
+    def __init__(self):
+        super().__init__()
+        def block(a, b):
+            return nn.Sequential(nn.Conv2d(a, b, 3, padding=1), nn.BatchNorm2d(b), nn.ReLU(), nn.MaxPool2d(2))
+        self.net = nn.Sequential(block(3, 24), block(24, 48), block(48, 64), nn.Flatten(),
+                                 nn.Linear(64 * 3 * 8, 128), nn.ReLU(),
+                                 nn.Linear(128, len(common.POWERUPS)))
+
+    def forward(self, x):
+        return self.net(x - 0.5)
+
+
 class Driver(nn.Module):
     def __init__(self, pretrained=False, hidden=384):
         super().__init__()
@@ -25,6 +39,7 @@ class Driver(nn.Module):
         self.steer = nn.Linear(384, STEER_BINS * HORIZON)
         self.binary = nn.Linear(384, len(common.BINARY))
         self.aux = nn.Linear(384, common.AUX_DIM)
+        self.target = nn.Linear(384, 1)      # rival a tiro
         self.register_buffer('mean', torch.tensor(MEAN).view(1, 3, 1, 1), persistent=False)
         self.register_buffer('std', torch.tensor(STD).view(1, 3, 1, 1), persistent=False)
         self.register_buffer('bins', torch.linspace(-1, 1, STEER_BINS), persistent=False)
@@ -38,7 +53,8 @@ class Driver(nn.Module):
         memory, _ = self.gru(features)
         x = self.fuse(torch.cat([features[:, -1], memory[:, -1]], dim=1))
         return {'steer': self.steer(x).view(-1, HORIZON, STEER_BINS),
-                'binary': self.binary(x), 'aux': self.aux(x)}
+                'binary': self.binary(x), 'aux': self.aux(x),
+                'target': self.target(x)[:, 0]}
 
     def forward(self, clips):
         """clips: [B,T,3,H,W] en [0,1]."""

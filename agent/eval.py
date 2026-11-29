@@ -13,6 +13,7 @@ from stk_agent import Action
 from stk_agent.config import RaceSettings
 from stk_agent.env import TrainingEnv, kart_state
 
+import common
 from agent import Agent
 
 
@@ -24,6 +25,8 @@ def race(env, agent, track, seed):
     off = steps = rescues = 0
     latency = []
     best, finished = 0.0, False
+    fast = hits = 0
+    touched = {}                       # id del objeto -> paso del ultimo contacto
     while True:
         started = time.perf_counter()
         action = agent.act(rgb)
@@ -34,6 +37,13 @@ def race(env, agent, track, seed):
         off += not kart['is_on_road']
         rescues += action.rescue
         best = max(best, kart['overall_distance'])
+        fast += kart['velocity_lc'][2] > 26
+        # Bananas y chicles pisados (distancia al kart menor que 1.3 m).
+        for item in info['privileged']['items']:
+            if item['type'] in common.HAZARDS and np.linalg.norm(
+                    np.subtract(item['location'], kart['location'])) < 1.3:
+                hits += steps - touched.get(item['id'], -1000) > 90
+                touched[item['id']] = steps
         finished = bool(kart['has_finished_race'])
         if terminated or truncated:
             break
@@ -41,7 +51,7 @@ def race(env, agent, track, seed):
             'progress': round(1.0 if finished else min(best / total, 1.0), 3),
             'time': round(kart['finish_time'], 1) if finished else None,
             'seconds': round(steps / env.settings.policy_hz, 1), 'off_road': round(off / steps, 3),
-            'rescues': rescues, 'latency_ms_p95': round(float(np.percentile(latency, 95)) * 1000, 1)}
+            'rescues': rescues, 'hazard_hits': int(hits), 'fast': round(float(fast) / steps, 3), 'fired': dict(agent.fired), 'latency_ms_p95': round(float(np.percentile(latency, 95)) * 1000, 1)}
 
 
 def main():
@@ -68,7 +78,7 @@ def main():
     finally:
         env.close()
     summary = {k: round(float(np.mean([r[k] for r in results])), 3)
-               for k in ('finished', 'progress', 'position', 'off_road', 'rescues')}
+               for k in ('finished', 'progress', 'position', 'off_road', 'rescues', 'hazard_hits', 'fast')}
     print('RESUMEN', json.dumps(summary))
     if args.out:
         Path(args.out).write_text(json.dumps({'summary': summary, 'races': results}, indent=1))

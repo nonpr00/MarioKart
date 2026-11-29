@@ -18,15 +18,35 @@ class Expert:
         self.line = common.Centerline(track)
         self.gain, self.base, self.per_speed = gain, base, per_speed
         self.slow = 0
+        self.dodging = False
         self.calls = 0
 
-    def act(self, kart):
+    def avoid(self, point, items, location, forward, right):
+        """Desplaza el punto objetivo si hay una banana o un chicle en el camino."""
+        self.dodging = False
+        near = []
+        for item in items:
+            if item['type'] in common.HAZARDS:
+                lateral, front = common.to_local(np.asarray(item['location']), location, forward, right)
+                if 2.0 < front < 22.0:
+                    near.append((front, lateral))
+        for front, lateral in sorted(near):
+            path = point[0] * front / max(point[1], 1.0)     # donde pasaria el kart
+            if abs(lateral - path) < 2.0:
+                wanted = lateral - 2.6 if lateral >= path else lateral + 2.6
+                point = np.array([wanted * point[1] / front, point[1]])
+                self.dodging = True
+                break
+        return point
+
+    def act(self, kart, items=()):
         location, forward, right = common.kart_frame(kart)
         speed = kart['velocity_lc'][2]
         s = self.line.nearest_s(location, kart['distance_down_track'])
         near = common.to_local(self.line.at(s + self.base + self.per_speed * max(speed, 0)),
                                location, forward, right)
         far = common.to_local(self.line.at(s + 25.0), location, forward, right)
+        near = self.avoid(near, items, location, forward, right)
         angle = np.arctan2(near[0], near[1])
         steer = float(np.clip(angle * self.gain, -1, 1))
         brake = bool(speed > 18 and abs(np.arctan2(far[0], far[1])) > 0.9)
@@ -43,10 +63,10 @@ class Expert:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--tracks', nargs='+', default=['lighthouse'])
-    parser.add_argument('--laps', type=int, default=1)
+    parser.add_argument('--laps', type=int, default=3)
     parser.add_argument('--gain', type=float, default=2.5)
     args = parser.parse_args()
-    settings = RaceSettings(track=args.tracks[0], laps=args.laps, kart='tux', max_seconds=200)
+    settings = RaceSettings(track=args.tracks[0], laps=args.laps, kart='tux', max_seconds=400)
     env = TrainingEnv(settings, reward_fn=lambda c: 0.0, privileged=True)
     try:
         for track in args.tracks:
@@ -54,7 +74,7 @@ def main():
             expert = Expert(env.track, gain=args.gain)
             steps = off = rescues = 0
             while True:
-                action = expert.act(kart_state(info['privileged'], 0))
+                action = expert.act(kart_state(info['privileged'], 0), info['privileged']['items'])
                 _, _, terminated, truncated, info = env.step(action.as_dict())
                 kart = kart_state(info['privileged'], 0)
                 steps += 1

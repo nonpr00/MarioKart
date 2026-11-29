@@ -19,6 +19,7 @@ dist/
 # Checkpoints: solo se publican los pesos de carrera
 *.pt
 !agent/weights/model.pt
+!agent/weights/items.pt
 
 # Configuracion local de editores y asistentes
 .vscode/
